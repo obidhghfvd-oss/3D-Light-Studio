@@ -1,4 +1,5 @@
 import io
+import time
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -54,12 +55,16 @@ with st.sidebar:
     frame = st.checkbox('إظهار حدود المسرح', False)
     axes = st.checkbox('إظهار المحاور', False)
     show = st.checkbox('تشغيل الإضاءات', True)
+    spin = st.toggle('🔄 دوران تلقائي حول نفسه', False)
+    spin_axis = st.selectbox('محور الدوران التلقائي', ['Z','X','Y'])
+    spin_speed = st.slider('سرعة الدوران (درجة/ثانية)', 5, 90, 15)
     run = st.button('تحديث المجسم', type='primary')
 
 # Cache the geometry independently of color and display settings.
 try:
     if run or 'points' not in st.session_state:
         with st.spinner('حساب نقاط السطح الخارجي...'):
+            st.session_state.spin_angle = 0.0
             st.session_state.points = make_points(upload.getvalue() if upload else None, upload.name.rsplit('.',1)[-1].lower() if upload else '', shape, size, angles, offset)
     ijk = st.session_state.points
 except Exception as e:
@@ -71,23 +76,41 @@ a,b,c = st.columns(3)
 a.metric('إضاءات المسرح الافتراضية', f'{N**3:,}')
 b.metric('الإضاءات العاملة', f'{len(ijk) if show and brightness else 0:,}')
 c.metric('التباعد الثابت', '3 cm')
-fig = go.Figure()
-# Limit browser rendering only; exported coordinates remain complete.
-step = max(1, int(np.ceil(len(ijk)/LIMIT)))
-p = ijk[::step] * PITCH
-rgb = tuple(round(int(color[i:i+2],16)*brightness/100) for i in (1,3,5))
-if show and brightness:
-    fig.add_trace(go.Scatter3d(x=p[:,0],y=p[:,1],z=p[:,2],mode='markers',marker=dict(size=dot,color=f'rgb{rgb}',opacity=1),hoverinfo='skip',name='LED'))
-if frame:
-    for a in (0,SIDE):
-        for b in (0,SIDE):
-            for x,y,z in [([0,SIDE],[a,a],[b,b]),([a,a],[0,SIDE],[b,b]),([a,a],[b,b],[0,SIDE])]:
-                fig.add_trace(go.Scatter3d(x=x,y=y,z=z,mode='lines',line=dict(color='#555555',width=2),hoverinfo='skip',showlegend=False))
-axis = dict(range=[0,SIDE],visible=axes,showbackground=False,showgrid=axes,zeroline=False,color='#aaaaaa')
-fig.update_layout(paper_bgcolor='black',plot_bgcolor='black',font_color='white',showlegend=False,margin=dict(l=0,r=0,t=0,b=0),height=720,uirevision='stage',scene=dict(bgcolor='black',xaxis=axis,yaxis=axis,zaxis=axis,aspectmode='cube',camera=dict(eye=dict(x=1.5,y=1.5,z=1.1))))
-st.plotly_chart(fig,use_container_width=True,config={'displaylogo':False,'scrollZoom':True})
-if step>1:
-    st.warning('تم تخفيف عدد النقاط المعروضة لحماية المتصفح. التصدير يحتوي جميع النقاط.')
+st.session_state.setdefault('spin_angle', 0.0)
+st.session_state.spin_last = time.monotonic()
+
+@st.fragment(run_every=0.25 if spin else None)
+def render_stage():
+    now = time.monotonic()
+    if spin:
+        st.session_state.spin_angle = (st.session_state.spin_angle + (now-st.session_state.spin_last)*spin_speed)%360
+    st.session_state.spin_last = now
+    angle = st.session_state.spin_angle
+    fig = go.Figure()
+    # Limit browser rendering only; exported coordinates remain complete.
+    step = max(1, int(np.ceil(len(ijk)/(100000 if spin else LIMIT))))
+    p = ijk[::step] * PITCH
+    if angle:
+        center = (ijk.min(axis=0) + ijk.max(axis=0)) * PITCH / 2
+        rotation = trimesh.transformations.rotation_matrix(np.radians(angle), np.eye(3)['XYZ'.index(spin_axis)])[:3,:3]
+        p = np.rint(((p-center) @ rotation.T + center)/PITCH)*PITCH
+        p = p[((p>=0)&(p<=(N-1)*PITCH)).all(axis=1)]
+    rgb = tuple(round(int(color[i:i+2],16)*brightness/100) for i in (1,3,5))
+    if show and brightness:
+        fig.add_trace(go.Scatter3d(x=p[:,0],y=p[:,1],z=p[:,2],mode='markers',marker=dict(size=dot,color=f'rgb{rgb}',opacity=1),hoverinfo='skip',name='LED'))
+    if frame:
+        for a in (0,SIDE):
+            for b in (0,SIDE):
+                for x,y,z in [([0,SIDE],[a,a],[b,b]),([a,a],[0,SIDE],[b,b]),([a,a],[b,b],[0,SIDE])]:
+                    fig.add_trace(go.Scatter3d(x=x,y=y,z=z,mode='lines',line=dict(color='#555555',width=2),hoverinfo='skip',showlegend=False))
+    axis = dict(range=[0,SIDE],visible=axes,showbackground=False,showgrid=axes,zeroline=False,color='#aaaaaa')
+    fig.update_layout(paper_bgcolor='black',plot_bgcolor='black',font_color='white',showlegend=False,margin=dict(l=0,r=0,t=0,b=0),height=720,uirevision='stage',scene=dict(bgcolor='black',xaxis=axis,yaxis=axis,zaxis=axis,aspectmode='cube',camera=dict(eye=dict(x=1.5,y=1.5,z=1.1))))
+    st.plotly_chart(fig,use_container_width=True,config={'displaylogo':False,'scrollZoom':True})
+    if step>1:
+        st.warning('تم تخفيف عدد نقاط المعاينة لحماية المتصفح.')
+
+render_stage()
+st.caption("التصدير يحفظ المجسم الأساسي قبل الدوران التلقائي. قد تُقص النقاط التي تخرج عن حدود المسرح أثناء الدوران.")
 if st.button('تجهيز ملف الإحداثيات CSV'):
     df = pd.DataFrame(ijk,columns=['ix','iy','iz'])
     for a in 'xyz':
