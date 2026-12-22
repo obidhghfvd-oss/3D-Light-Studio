@@ -9,7 +9,7 @@ from controller import export_json
 
 st.set_page_config(page_title='3D Light Studio',layout='wide',page_icon='💡')
 st.title('💡 3D Light Studio')
-st.caption('تصميم انمار عبيدالحربي | V1.0 — محاكاة هندسية')
+st.caption('تصميم عبيدالحربي | V1.0 — محاكاة هندسية')
 @st.cache_data(show_spinner=False)
 def calculate(data, ext, size, pitch, demo):
     if data is None:
