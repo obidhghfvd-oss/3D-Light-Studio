@@ -1,13 +1,14 @@
 import io
-import time
+import base64
+import json
+import streamlit.components.v1 as components
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 import trimesh
 
-st.set_page_config(page_title='3D Light Studio V3', layout='wide')
-st.title('3D Light Studio V3')
+st.set_page_config(page_title='3D Light Studio V3.4', layout='wide')
+st.title('3D Light Studio V3.4')
 st.caption('تصميم عبيد الحربي | شاشة LED افتراضية')
 PITCH = 0.03
 SIDE = 10.0
@@ -55,16 +56,12 @@ with st.sidebar:
     frame = st.checkbox('إظهار حدود المسرح', False)
     axes = st.checkbox('إظهار المحاور', False)
     show = st.checkbox('تشغيل الإضاءات', True)
-    spin = st.toggle('🔄 دوران تلقائي حول نفسه', False)
-    spin_axis = st.selectbox('محور الدوران التلقائي', ['Z','X','Y'])
-    spin_speed = st.slider('سرعة الدوران (درجة/ثانية)', 5, 90, 15)
     run = st.button('تحديث المجسم', type='primary')
 
 # Cache the geometry independently of color and display settings.
 try:
     if run or 'points' not in st.session_state:
         with st.spinner('حساب نقاط السطح الخارجي...'):
-            st.session_state.spin_angle = 0.0
             st.session_state.points = make_points(upload.getvalue() if upload else None, upload.name.rsplit('.',1)[-1].lower() if upload else '', shape, size, angles, offset)
     ijk = st.session_state.points
 except Exception as e:
@@ -76,41 +73,18 @@ a,b,c = st.columns(3)
 a.metric('إضاءات المسرح الافتراضية', f'{N**3:,}')
 b.metric('الإضاءات العاملة', f'{len(ijk) if show and brightness else 0:,}')
 c.metric('التباعد الثابت', '3 cm')
-st.session_state.setdefault('spin_angle', 0.0)
-st.session_state.spin_last = time.monotonic()
-
-@st.fragment(run_every=0.25 if spin else None)
-def render_stage():
-    now = time.monotonic()
-    if spin:
-        st.session_state.spin_angle = (st.session_state.spin_angle + (now-st.session_state.spin_last)*spin_speed)%360
-    st.session_state.spin_last = now
-    angle = st.session_state.spin_angle
-    fig = go.Figure()
-    # Limit browser rendering only; exported coordinates remain complete.
-    step = max(1, int(np.ceil(len(ijk)/(100000 if spin else LIMIT))))
-    p = ijk[::step] * PITCH
-    if angle:
-        center = (ijk.min(axis=0) + ijk.max(axis=0)) * PITCH / 2
-        rotation = trimesh.transformations.rotation_matrix(np.radians(angle), np.eye(3)['XYZ'.index(spin_axis)])[:3,:3]
-        p = np.rint(((p-center) @ rotation.T + center)/PITCH)*PITCH
-        p = p[((p>=0)&(p<=(N-1)*PITCH)).all(axis=1)]
-    rgb = tuple(round(int(color[i:i+2],16)*brightness/100) for i in (1,3,5))
-    if show and brightness:
-        fig.add_trace(go.Scatter3d(x=p[:,0],y=p[:,1],z=p[:,2],mode='markers',marker=dict(size=dot,color=f'rgb{rgb}',opacity=1),hoverinfo='skip',name='LED'))
-    if frame:
-        for a in (0,SIDE):
-            for b in (0,SIDE):
-                for x,y,z in [([0,SIDE],[a,a],[b,b]),([a,a],[0,SIDE],[b,b]),([a,a],[b,b],[0,SIDE])]:
-                    fig.add_trace(go.Scatter3d(x=x,y=y,z=z,mode='lines',line=dict(color='#555555',width=2),hoverinfo='skip',showlegend=False))
-    axis = dict(range=[0,SIDE],visible=axes,showbackground=False,showgrid=axes,zeroline=False,color='#aaaaaa')
-    fig.update_layout(paper_bgcolor='black',plot_bgcolor='black',font_color='white',showlegend=False,margin=dict(l=0,r=0,t=0,b=0),height=720,uirevision='stage',scene=dict(bgcolor='black',xaxis=axis,yaxis=axis,zaxis=axis,aspectmode='cube',camera=dict(eye=dict(x=1.5,y=1.5,z=1.1))))
-    st.plotly_chart(fig,use_container_width=True,config={'displaylogo':False,'scrollZoom':True})
-    if step>1:
-        st.warning('تم تخفيف عدد نقاط المعاينة لحماية المتصفح.')
-
-render_stage()
-st.caption("التصدير يحفظ المجسم الأساسي قبل الدوران التلقائي. قد تُقص النقاط التي تخرج عن حدود المسرح أثناء الدوران.")
+# Send a single point buffer to the browser; no Python timer or rerun.
+step = max(1, int(np.ceil(len(ijk)/150000)))
+p = np.ascontiguousarray(ijk[::step] * PITCH, dtype='<f4')
+center = ((ijk.min(axis=0)+ijk.max(axis=0))*PITCH/2).tolist()
+cfg = dict(data=base64.b64encode(p.tobytes()).decode('ascii'), center=center,
+           color=[int(color[i:i+2],16)/255*brightness/100 for i in (1,3,5)],
+           dot=dot, frame=frame, axes=axes, show=bool(show and brightness))
+html = '<!doctype html><html><head><meta charset="utf-8"><style>\n*{box-sizing:border-box}body{margin:0;background:#000;color:#eee;font:14px Arial}#bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px;padding:12px;background:#141414}button,select{background:#262626;color:white;border:1px solid #555;border-radius:7px;padding:9px}button{cursor:pointer}canvas{width:100%;height: 540px;display:block;touch-action:none}#msg{text-align:center;color:#aaa;padding:5px}label{display:flex;align-items:center;gap:6px}</style></head><body>\n<div id="bar" dir="rtl"><button type="button" id="play">▶ تشغيل الدوران</button><label>المحور <select id="axis"><option>Z</option><option>X</option><option>Y</option></select></label><label>السرعة <input id="speed" type="range" min="5" max="90" value="15"><span id="val">15°/s</span></label><label>الجودة <select id="quality"><option value="12000">خفيف</option><option value="40000">متوسط</option><option value="150000">عالٍ</option></select></label><span id="fps">FPS: —</span><button type="button" id="reset">إعادة الزاوية</button></div><canvas id="c"></canvas><div id="msg">اسحب لتغيير زاوية المشاهدة • عجلة الفأرة للتقريب</div>\n<script>\nconst cfg=__CFG__; const canvas=document.getElementById(\'c\'); const gl=canvas.getContext(\'webgl\',{antialias:false,alpha:false,powerPreference:\'high-performance\'});\nif(!gl){document.getElementById(\'msg\').textContent=\'WebGL غير متاح في هذا المتصفح\';}else{try{\nconst vs=`attribute vec3 p; uniform vec3 center, axis; uniform float angle,yaw,pitch,zoom,aspect,dot,spin; void main(){vec3 q=p; if(spin>0.5){q-=center; q=q*cos(angle)+cross(axis,q)*sin(angle)+axis*dotProduct(axis,q)*(1.0-cos(angle)); q+=center;} q-=vec3(5.0); float x=q.x*cos(yaw)-q.y*sin(yaw); float y=q.x*sin(yaw)+q.y*cos(yaw); float z=q.z*cos(pitch)-y*sin(pitch); float depth=y*cos(pitch)+q.z*sin(pitch); gl_Position=vec4(x*zoom/aspect,z*zoom,depth/20.0,1.0); gl_PointSize=dot;}`.replace(\'dotProduct(axis,q)\',\'dot(axis,q)\').replace(\'aspect,dot,spin\',\'aspect,pointSize,spin\').replace(\'gl_PointSize=dot\',\'gl_PointSize=pointSize\');\nconst fs=`precision mediump float; uniform vec3 color; uniform float points; void main(){if(points>0.5 && distance(gl_PointCoord,vec2(0.5))>0.5)discard;gl_FragColor=vec4(color,1.0);}`;\nfunction shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);\nconst loc=gl.getAttribLocation(prog,\'p\');gl.enableVertexAttribArray(loc);const u={};for(const n of [\'center\',\'axis\',\'angle\',\'yaw\',\'pitch\',\'zoom\',\'aspect\',\'pointSize\',\'spin\',\'color\',\'points\'])u[n]=gl.getUniformLocation(prog,n);\nconst raw=atob(cfg.data), bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);const data=new Float32Array(bytes.buffer);function buffer(a){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,a,gl.STATIC_DRAW);return b}const pb=buffer(data);const total=data.length/3;const qualityBuffers=new Map();function qualityBuffer(limit){if(qualityBuffers.has(limit))return qualityBuffers.get(limit);const count=Math.min(total,limit), a=new Float32Array(count*3);for(let i=0;i<count;i++){const j=Math.floor(i*total/count)*3;a.set(data.subarray(j,j+3),i*3)}const result=[buffer(a),count];qualityBuffers.set(limit,result);return result}let selected=qualityBuffer(12000);const lines=[];for(const a of [0,10])for(const b of [0,10])lines.push(0,a,b,10,a,b,a,0,b,a,10,b,a,b,0,a,b,10);const fb=buffer(new Float32Array(lines));const ab=buffer(new Float32Array([0,0,0,10,0,0,0,0,0,0,10,0,0,0,0,0,0,10]));\nlet running=false,angle=0,yaw=.65,pitch=.45,zoom=.15,last=0,axis=[0,0,1],speed=15;const play=document.getElementById(\'play\');play.onclick=()=>{running=!running;play.textContent=running?\'⏸ إيقاف الدوران\':\'▶ تشغيل الدوران\';last=0;invalidate()};document.getElementById(\'axis\').onchange=e=>{axis=({X:[1,0,0],Y:[0,1,0],Z:[0,0,1]})[e.target.value];angle=0;invalidate()};document.getElementById(\'speed\').oninput=e=>{speed=+e.target.value;document.getElementById(\'val\').textContent=speed+\'°/s\';};document.getElementById(\'reset\').onclick=()=>{angle=0;invalidate()};document.getElementById(\'quality\').onchange=e=>{selected=qualityBuffer(+e.target.value);invalidate()};let drag=null;canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){yaw+=(e.clientX-drag[0])*.008;pitch=Math.max(-1.55,Math.min(1.55,pitch+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY];invalidate()}};canvas.onpointerup=canvas.onpointercancel=()=>drag=null;canvas.addEventListener(\'wheel\',e=>{e.preventDefault();zoom=Math.max(.03,Math.min(2,zoom*Math.exp(-e.deltaY*.001)));invalidate()},{passive:false});\nfunction draw(buf,count,mode,col,spin){gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.vertexAttribPointer(loc,3,gl.FLOAT,false,0,0);gl.uniform3fv(u.color,col);gl.uniform1f(u.spin,spin);gl.uniform1f(u.points,mode===gl.POINTS?1:0);gl.drawArrays(mode,0,count)}\nlet pending=false,frames=0,fpsStart=0;function invalidate(){if(!pending){pending=true;requestAnimationFrame(render)}}function render(t){pending=false;if(running&&last)angle=(angle+Math.min((t-last)/1000,.25)*speed*Math.PI/180)%(2*Math.PI);last=t;const dpr=1,w=Math.max(1,Math.round(canvas.clientWidth*dpr)),h=Math.max(1,Math.round(canvas.clientHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.viewport(0,0,w,h);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.uniform3fv(u.center,cfg.center);gl.uniform3fv(u.axis,axis);for(const [k,v] of Object.entries({angle,yaw,pitch,zoom:zoom*Math.min(1,w/h),aspect:w/h,pointSize:cfg.dot*dpr}))gl.uniform1f(u[k],v);if(cfg.frame)draw(fb,lines.length/3,gl.LINES,[.3,.3,.3],0);if(cfg.axes)draw(ab,6,gl.LINES,[.6,.6,.6],0);if(cfg.show)draw(selected[0],selected[1],gl.POINTS,cfg.color,1);if(running){if(!fpsStart)fpsStart=t;frames++;if(t-fpsStart>=1000){document.getElementById(\'fps\').textContent=\'FPS: \'+Math.round(frames*1000/(t-fpsStart));frames=0;fpsStart=t}invalidate()}else{fpsStart=0;frames=0;last=0;document.getElementById(\'fps\').textContent=\'FPS: —\'}}new ResizeObserver(invalidate).observe(canvas);invalidate();\n}catch(e){document.getElementById(\'msg\').textContent=e.message;}}\n</script></body></html>'
+components.html(html.replace('__CFG__', json.dumps(cfg)), height=760, scrolling=False)
+if step > 1:
+    st.caption('تم تخفيف نقاط المعاينة فقط لتحسين الأداء؛ التصدير يحتفظ بجميع النقاط.')
+st.caption('الدوران بصري مستمر دون إعادة مطابقة الشبكة أثناء الحركة. التصدير يحفظ المجسم الأساسي قبل الدوران.')
 if st.button('تجهيز ملف الإحداثيات CSV'):
     df = pd.DataFrame(ijk,columns=['ix','iy','iz'])
     for a in 'xyz':
